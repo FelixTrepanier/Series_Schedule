@@ -20,7 +20,20 @@ def _simulate_chunk(
     chunk_size: int,
     seed: int | None,
 ) -> list[dict[str, object]]:
-    """Simulate a chunk of series in a worker process."""
+    """Simulate a chunk of series in a worker process.
+
+    Args:
+        schedule: List of game locations ('H', 'A', or 'N').
+        neutral_site_prob: Team 1 win probability at a neutral site.
+        home_advantage: Win probability adjustment for home/away games.
+        team_1_wins: Initial win count for Team 1.
+        team_2_wins: Initial win count for Team 2.
+        chunk_size: Number of series to simulate in this chunk.
+        seed: Optional random seed for the worker's RNG.
+
+    Returns:
+        List of flat result dictionaries, one per simulated series.
+    """
     sim = SeriesSimulator(
         schedule=schedule,
         neutral_site_prob=neutral_site_prob,
@@ -44,15 +57,19 @@ class SeriesSimulator:
         team_2_wins: int = 0,
         seed: int | None = None,
     ) -> None:
-        """
-        Initialize the series simulator.
+        """Initialize the series simulator.
 
-        :param schedule: Sequence of locations where Team 1 plays ('H'=home, 'A'=away, 'N'=neutral).
-        :param neutral_site_prob: Probability of Team 1 winning at a neutral site, in [0, 1].
-        :param home_advantage: Change in win probability when Team 1 plays at home (or away, negated).
-        :param team_1_wins: Default initial win count for Team 1.
-        :param team_2_wins: Default initial win count for Team 2.
-        :param seed: Optional random seed for reproducible simulations.
+        Args:
+            schedule: Sequence of locations where Team 1 plays ('H'=home, 'A'=away, 'N'=neutral).
+            neutral_site_prob: Probability of Team 1 winning at a neutral site, in [0, 1].
+            home_advantage: Change in win probability when Team 1 plays at home (negated when away).
+            team_1_wins: Default initial win count for Team 1.
+            team_2_wins: Default initial win count for Team 2.
+            seed: Optional random seed for reproducible simulations.
+
+        Raises:
+            ValueError: If schedule is empty or even-length, contains invalid locations,
+                neutral_site_prob is outside [0, 1], or initial win counts are invalid.
         """
         schedule_list = list(schedule)
         if not schedule_list or len(schedule_list) % 2 == 0:
@@ -75,7 +92,16 @@ class SeriesSimulator:
         self.team_2_wins: int = team_2_wins
 
     def _validate_wins(self, team_1_wins: int, team_2_wins: int) -> None:
-        """Validate that initial win counts are non-negative and consistent with the series length."""
+        """Validate that initial win counts are non-negative and consistent with the series length.
+
+        Args:
+            team_1_wins: Win count for Team 1.
+            team_2_wins: Win count for Team 2.
+
+        Raises:
+            ValueError: If win counts are negative, exceed series_wins_needed, or both teams
+                have already reached series_wins_needed.
+        """
         if team_1_wins < 0 or team_2_wins < 0:
             raise ValueError("Win counts must be non-negative.")
         if team_1_wins > self.series_wins_needed or team_2_wins > self.series_wins_needed:
@@ -84,14 +110,32 @@ class SeriesSimulator:
             raise ValueError("Both teams cannot have already won the series.")
 
     def _resolve_wins(self, team_1_wins: int | None, team_2_wins: int | None) -> tuple[int, int]:
-        """Resolve optional win arguments against instance defaults and validate them."""
+        """Resolve optional win arguments against instance defaults and validate them.
+
+        Args:
+            team_1_wins: Optional initial win count for Team 1.
+            team_2_wins: Optional initial win count for Team 2.
+
+        Returns:
+            Validated (team_1_wins, team_2_wins) tuple.
+        """
         w1 = self.team_1_wins if team_1_wins is None else team_1_wins
         w2 = self.team_2_wins if team_2_wins is None else team_2_wins
         self._validate_wins(w1, w2)
         return w1, w2
 
     def _win_prob(self, game_location: str) -> float:
-        """Return Team 1's clamped win probability in [0, 1] for a given game location."""
+        """Return Team 1's clamped win probability in [0, 1] for a given game location.
+
+        Args:
+            game_location: Location where the game is played ('H', 'A', or 'N').
+
+        Returns:
+            Clamped win probability in [0.0, 1.0].
+
+        Raises:
+            ValueError: If game_location is not 'H', 'A', or 'N'.
+        """
         if game_location == "H":
             prob = self.neutral_site_prob + self.home_advantage
         elif game_location == "A":
@@ -103,12 +147,14 @@ class SeriesSimulator:
         return min(max(prob, 0.0), 1.0)
 
     def sim_game(self, game_location: str, current_series_score: tuple[int, int]) -> tuple[int, int]:
-        """
-        Simulate a single game.
+        """Simulate a single game.
 
-        :param game_location: Location where the game is played ('H', 'A', or 'N').
-        :param current_series_score: Tuple of (team_1_wins, team_2_wins).
-        :return: Updated (team_1_wins, team_2_wins) tuple.
+        Args:
+            game_location: Location where the game is played ('H', 'A', or 'N').
+            current_series_score: Tuple of (team_1_wins, team_2_wins) before the game.
+
+        Returns:
+            Updated (team_1_wins, team_2_wins) tuple after the game.
         """
         team_1_win_prob = self._win_prob(game_location)
         team_1_wins, team_2_wins = current_series_score
@@ -121,7 +167,15 @@ class SeriesSimulator:
         return team_1_wins, team_2_wins
 
     def _run_series(self, team_1_wins: int, team_2_wins: int) -> list[tuple[int, int]]:
-        """Simulate games from the given score until one team reaches series_wins_needed."""
+        """Simulate games from the given score until one team reaches series_wins_needed.
+
+        Args:
+            team_1_wins: Starting win count for Team 1.
+            team_2_wins: Starting win count for Team 2.
+
+        Returns:
+            List of (team_1_wins, team_2_wins) tuples recorded after each game.
+        """
         series_scores: list[tuple[int, int]] = []
         while team_1_wins < self.series_wins_needed and team_2_wins < self.series_wins_needed:
             game_location = self.schedule[team_1_wins + team_2_wins]
@@ -133,7 +187,14 @@ class SeriesSimulator:
         return series_scores
 
     def _build_series_row(self, series_scores: list[tuple[int, int]]) -> dict[str, object]:
-        """Build a flat dictionary summarizing a single simulated series."""
+        """Build a flat dictionary summarizing a single simulated series.
+
+        Args:
+            series_scores: List of (team_1_wins, team_2_wins) tuples from a series.
+
+        Returns:
+            Dictionary with summary columns and per-game score columns.
+        """
         team_1_wins, team_2_wins = series_scores[-1]
         team_1_series_win = int(team_1_wins == self.series_wins_needed)
         team_2_series_win = 1 - team_1_series_win
@@ -153,23 +214,30 @@ class SeriesSimulator:
         return row
 
     def compile_series_results(self, series_scores: list[tuple[int, int]]) -> pd.DataFrame:
-        """
-        Compile a series' game-by-game scores into a single-row DataFrame.
+        """Compile a series' game-by-game scores into a single-row DataFrame.
 
-        :param series_scores: List of (team_1_wins, team_2_wins) tuples from sim_game().
-        :return: Pandas DataFrame containing the series results.
+        Args:
+            series_scores: List of (team_1_wins, team_2_wins) tuples from sim_game().
+
+        Returns:
+            Single-row pandas DataFrame containing the series results.
+
+        Raises:
+            ValueError: If series_scores is empty.
         """
         if not series_scores:
             raise ValueError("series_scores must not be empty.")
         return pd.DataFrame([self._build_series_row(series_scores)])
 
     def sim_series(self, team_1_wins: int | None = None, team_2_wins: int | None = None) -> pd.DataFrame:
-        """
-        Simulate a single series and return the results.
+        """Simulate a single series and return the results.
 
-        :param team_1_wins: Initial Team 1 win count. Defaults to self.team_1_wins.
-        :param team_2_wins: Initial Team 2 win count. Defaults to self.team_2_wins.
-        :return: Single-row Pandas DataFrame containing the series results.
+        Args:
+            team_1_wins: Initial Team 1 win count. Defaults to self.team_1_wins.
+            team_2_wins: Initial Team 2 win count. Defaults to self.team_2_wins.
+
+        Returns:
+            Single-row pandas DataFrame containing the series results.
         """
         w1, w2 = self._resolve_wins(team_1_wins, team_2_wins)
         series_scores = self._run_series(w1, w2)
@@ -181,13 +249,18 @@ class SeriesSimulator:
         team_1_wins: int | None = None,
         team_2_wins: int | None = None,
     ) -> pd.DataFrame:
-        """
-        Simulate multiple series and return the aggregated results.
+        """Simulate multiple series and return the aggregated results.
 
-        :param count: Number of series to simulate.
-        :param team_1_wins: Initial Team 1 win count. Defaults to self.team_1_wins.
-        :param team_2_wins: Initial Team 2 win count. Defaults to self.team_2_wins.
-        :return: Pandas DataFrame with one row per simulated series.
+        Args:
+            count: Number of series to simulate.
+            team_1_wins: Initial Team 1 win count. Defaults to self.team_1_wins.
+            team_2_wins: Initial Team 2 win count. Defaults to self.team_2_wins.
+
+        Returns:
+            Pandas DataFrame with one row per simulated series.
+
+        Raises:
+            ValueError: If count is negative.
         """
         if count < 0:
             raise ValueError("count must be non-negative.")
@@ -238,12 +311,14 @@ class SeriesSimulator:
         return pd.DataFrame(rows)
 
     def exact_win_probability(self, team_1_wins: int | None = None, team_2_wins: int | None = None) -> float:
-        """
-        Compute the exact theoretical probability that Team 1 wins the series.
+        """Compute the exact theoretical probability that Team 1 wins the series.
 
-        :param team_1_wins: Initial Team 1 win count. Defaults to self.team_1_wins.
-        :param team_2_wins: Initial Team 2 win count. Defaults to self.team_2_wins.
-        :return: Exact probability in [0, 1].
+        Args:
+            team_1_wins: Initial Team 1 win count. Defaults to self.team_1_wins.
+            team_2_wins: Initial Team 2 win count. Defaults to self.team_2_wins.
+
+        Returns:
+            Exact win probability for Team 1 in [0.0, 1.0].
         """
         w1, w2 = self._resolve_wins(team_1_wins, team_2_wins)
 

@@ -42,6 +42,4 @@ See [main.ipynb](main.ipynb) for schedule comparisons (2-2-1-1-1, 2-3-2, 3-3-1, 
 
 ```bash
 pytest
-# or without pytest:
-python3 -m unittest discover -s tests
 ```
